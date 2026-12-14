@@ -1,0 +1,51 @@
+name: Decode public marketing images
+on:
+  push:
+    paths:
+      - 'incoming/*.b64'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: decode-media
+  cancel-in-progress: false
+jobs:
+  decode:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decode and validate PNG files
+        run: |
+          python3 - <<'PY'
+          import base64, pathlib, re, struct, zlib
+          out = pathlib.Path('media')
+          out.mkdir(exist_ok=True)
+          for p in pathlib.Path('incoming').glob('*.b64'):
+              if not re.fullmatch(r'[a-zA-Z0-9_-]+', p.stem):
+                  raise ValueError('Invalid filename')
+              data = base64.b64decode(''.join(p.read_text().split()), validate=True)
+              if len(data) > 8_000_000 or data[:8] != b'\x89PNG\r\n\x1a\n':
+                  raise ValueError('Invalid PNG')
+              i = 8
+              while i < len(data):
+                  n = struct.unpack('>I', data[i:i+4])[0]
+                  chunk = data[i+4:i+8+n]
+                  crc = struct.unpack('>I', data[i+8+n:i+12+n])[0]
+                  if zlib.crc32(chunk) != crc:
+                      raise ValueError('Invalid CRC')
+                  i += 12+n
+                  if chunk[:4] == b'IEND':
+                      break
+              if i != len(data) or chunk[:4] != b'IEND':
+                  raise ValueError('Invalid PNG ending')
+              (out / (p.stem + '.png')).write_bytes(data)
+          PY
+      - name: Commit decoded assets
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add media/
+          if ! git diff --cached --quiet; then
+            git commit -m "Decode marketing media"
+            git push
+          fi
